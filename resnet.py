@@ -1,5 +1,9 @@
-# ResNet-50 baseline.
-import os, sys, time, tarfile
+# ResNet-50 in PyTorch, with different precisions.
+#   python resnet.py download          (login node: gets data + weights)
+#   python resnet.py bench fp32        (GPU node)
+# precisions: fp32, tf32, fp16, bf16
+# Every run adds its rows to results/results.csv
+import os, sys, time, tarfile, csv
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, Subset
@@ -11,6 +15,7 @@ BASE = os.path.join(os.environ.get("STORE", "."), "resnet50-gpu-inference")
 os.environ.setdefault("TORCH_HOME", f"{BASE}/models")  # weights saved here
 DATA = f"{BASE}/data/imagenetv2-matched-frequency-format-val"
 WEIGHTS = ResNet50_Weights.IMAGENET1K_V2
+CSV_FILE = "results/results.csv"                       # small, stays in the repo
 
 
 def load_test_set():
@@ -31,15 +36,31 @@ def download():
     print("test images:", len(load_test_set()), "(expect 9000)")
 
 
-def bench():
-    torch.backends.cudnn.allow_tf32 = False             # real FP32 for convolutions
-    torch.backends.cuda.matmul.allow_tf32 = False       # real FP32 for the last layer
-    model = resnet50(weights=WEIGHTS).eval().cuda()
+def setup(precision):
+    """Return (model, dtype, memory_format) for this precision."""
+    # TF32 switches: ON only for "tf32", OFF for all others
+    torch.backends.cudnn.allow_tf32 = precision == "tf32"
+    torch.backends.cuda.matmul.allow_tf32 = precision == "tf32"
+
+    dtype = {"fp32": torch.float32, "tf32": torch.float32,
+             "fp16": torch.float16, "bf16": torch.bfloat16}[precision]
+    if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
+        sys.exit("this GPU has no BF16 (for example the T4): skipped")
+
+    model = resnet50(weights=WEIGHTS).eval().cuda().to(dtype)
+    return model, dtype
+
+
+def bench(precision):
+    model, dtype = setup(precision)
+    gpu = torch.cuda.get_device_name()
+    print(f"== {precision} on {gpu}")
+    rows = []
 
     with torch.inference_mode():
         # 1. latency and throughput, input already on the GPU
         for bs in [1, 8, 32, 128, 256]:
-            x = torch.randn(bs, 3, 224, 224, device="cuda")
+            x = torch.randn(bs, 3, 224, 224, device="cuda", dtype=dtype)
             for _ in range(50):                         # warm-up, not counted
                 model(x)
             times = []
@@ -50,15 +71,31 @@ def bench():
                 torch.cuda.synchronize()                # wait for the GPU to finish
                 times.append((time.perf_counter() - t0) * 1000)
             p50, p95, p99 = np.percentile(times, [50, 95, 99])
-            print(f"bs={bs:>3}  p50={p50:.2f}ms  p95={p95:.2f}ms  p99={p99:.2f}ms  "
-                  f"{bs * 1000 / p50:.0f} img/s")
+            img_s = bs * 1000 / p50
+            print(f"bs={bs:>3}  p50={p50:.2f}ms  p95={p95:.2f}ms  p99={p99:.2f}ms  {img_s:.0f} img/s")
+            rows.append([gpu, "pytorch", precision, bs, f"{p50:.3f}", f"{p95:.3f}", f"{p99:.3f}", f"{img_s:.1f}"])
 
-        # 2. accuracy on the 9000 test images
+        # 2. accuracy on the 9000 test images (same precision as above)
         correct = 0
         for x, y in DataLoader(load_test_set(), batch_size=256, num_workers=8):
-            correct += (model(x.cuda()).argmax(1).cpu() == y).sum().item()
-        print(f"top-1 accuracy: {100 * correct / 9000:.2f}%")
+            x = x.cuda().to(dtype)
+            correct += (model(x).argmax(1).cpu() == y).sum().item()
+        top1 = 100 * correct / 9000
+        print(f"top-1 accuracy: {top1:.2f}%")
+
+    # 3. add the rows to the CSV (one row per batch size, same top-1 on each)
+    os.makedirs("results", exist_ok=True)
+    new_file = not os.path.exists(CSV_FILE)
+    with open(CSV_FILE, "a", newline="") as f:
+        w = csv.writer(f)
+        if new_file:
+            w.writerow(["gpu", "engine", "precision", "batch", "p50_ms", "p95_ms", "p99_ms", "img_s", "top1"])
+        for r in rows:
+            w.writerow(r + [f"{top1:.2f}"])
 
 
 if __name__ == "__main__":
-    download() if sys.argv[1] == "download" else bench()
+    if sys.argv[1] == "download":
+        download()
+    else:
+        bench(sys.argv[2] if len(sys.argv) > 2 else "fp32")
