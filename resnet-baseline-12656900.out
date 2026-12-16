@@ -1,0 +1,13 @@
+slurmstepd: info: Setting TMPDIR to /scratch/12656900. Previous errors about TMPDIR can be discarded
+bs=  1  p50=6.01ms  p95=6.02ms  p99=6.03ms  167 img/s
+bs=  8  p50=7.00ms  p95=7.02ms  p99=7.06ms  1142 img/s
+bs= 32  p50=20.90ms  p95=21.18ms  p99=21.23ms  1531 img/s
+bs=128  p50=79.63ms  p95=80.22ms  p99=80.43ms  1608 img/s
+bs=256  p50=157.98ms  p95=158.84ms  p99=159.16ms  1621 img/s
+top-1 accuracy: 69.76%
+bs=  1  p50=6.19ms  p95=6.21ms  p99=6.22ms  162 img/s
+bs=  8  p50=7.09ms  p95=7.15ms  p99=7.17ms  1129 img/s
+bs= 32  p50=21.08ms  p95=21.24ms  p99=21.42ms  1518 img/s
+bs=128  p50=80.45ms  p95=81.04ms  p99=81.26ms  1591 img/s
+bs=256  p50=158.55ms  p95=159.52ms  p99=160.03ms  1615 img/s
+top-1 accuracy: 69.76%

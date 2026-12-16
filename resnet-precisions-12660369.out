@@ -1,0 +1,29 @@
+slurmstepd: info: Setting TMPDIR to /scratch/12660369. Previous errors about TMPDIR can be discarded
+== fp32 on NVIDIA A100-PCIE-40GB
+bs=  1  p50=6.02ms  p95=6.03ms  p99=6.04ms  166 img/s
+bs=  8  p50=7.08ms  p95=7.17ms  p99=7.66ms  1131 img/s
+bs= 32  p50=21.08ms  p95=21.27ms  p99=21.37ms  1518 img/s
+bs=128  p50=80.83ms  p95=81.37ms  p99=81.62ms  1584 img/s
+bs=256  p50=160.61ms  p95=161.54ms  p99=162.20ms  1594 img/s
+top-1 accuracy: 69.76%
+== tf32 on NVIDIA A100-PCIE-40GB
+bs=  1  p50=6.88ms  p95=6.90ms  p99=6.91ms  145 img/s
+bs=  8  p50=7.17ms  p95=7.19ms  p99=7.20ms  1116 img/s
+bs= 32  p50=12.32ms  p95=12.44ms  p99=12.70ms  2598 img/s
+bs=128  p50=45.17ms  p95=45.37ms  p99=45.42ms  2834 img/s
+bs=256  p50=88.72ms  p95=89.04ms  p99=89.17ms  2885 img/s
+top-1 accuracy: 69.77%
+== fp16 on NVIDIA A100-PCIE-40GB
+bs=  1  p50=7.87ms  p95=7.90ms  p99=7.91ms  127 img/s
+bs=  8  p50=7.40ms  p95=7.42ms  p99=7.43ms  1081 img/s
+bs= 32  p50=7.90ms  p95=7.98ms  p99=8.06ms  4049 img/s
+bs=128  p50=28.48ms  p95=28.67ms  p99=28.75ms  4494 img/s
+bs=256  p50=54.89ms  p95=55.14ms  p99=55.25ms  4664 img/s
+top-1 accuracy: 69.80%
+== bf16 on NVIDIA A100-PCIE-40GB
+bs=  1  p50=5.54ms  p95=5.56ms  p99=5.57ms  181 img/s
+bs=  8  p50=10.19ms  p95=10.21ms  p99=10.22ms  785 img/s
+bs= 32  p50=30.29ms  p95=30.30ms  p99=30.30ms  1056 img/s
+bs=128  p50=123.48ms  p95=123.50ms  p99=123.52ms  1037 img/s
+bs=256  p50=246.09ms  p95=246.13ms  p99=246.24ms  1040 img/s
+top-1 accuracy: 69.67%
