@@ -1,7 +1,8 @@
-# ResNet-50 in PyTorch, with different precisions.
-#   python resnet.py download          (gets data + weights)
-#   python resnet.py bench fp32        (GPU node)
-# precisions: fp32, tf32, fp16, bf16
+# ResNet-50: PyTorch precisions + TensorRT (through ONNX Runtime).
+#   python resnet.py download        (login node: gets data + weights)
+#   python resnet.py bench fp32      (GPU node: PyTorch, precisions fp32 tf32 fp16)
+#   python resnet.py trt fp16        (GPU node: TensorRT through ONNX Runtime)
+# The ONNX file is made once with: python engines.py export
 # Every run adds its rows to results/results.csv
 import os, sys, time, tarfile, csv
 import numpy as np
@@ -15,8 +16,8 @@ BASE = os.path.join(os.environ.get("STORE", "."), "resnet50-gpu-inference")
 os.environ.setdefault("TORCH_HOME", f"{BASE}/models")  # weights saved here
 DATA = f"{BASE}/data/imagenetv2-matched-frequency-format-val"
 WEIGHTS = ResNet50_Weights.IMAGENET1K_V2
-CSV_FILE = "results/results.csv"  
-ONNX_FILE = f"{BASE}/resnet50.onnx"                    # made by: python engines.py export                     # small, stays in the repo
+CSV_FILE = "results/results.csv"                       # small, stays in the repo
+ONNX_FILE = f"{BASE}/resnet50.onnx"                    # made by: python engines.py export
 
 
 def load_test_set():
@@ -37,25 +38,30 @@ def download():
     print("test images:", len(load_test_set()), "(expect 9000)")
 
 
-def setup(precision):
-    """Return (model, dtype) for this precision."""
-    # TF32 switches: ON only for "tf32", OFF for all others
+def save_rows(rows, top1):
+    """Add one row per batch size to the CSV (same top-1 on each)."""
+    os.makedirs("results", exist_ok=True)
+    new_file = not os.path.exists(CSV_FILE)
+    with open(CSV_FILE, "a", newline="") as f:
+        w = csv.writer(f)
+        if new_file:
+            w.writerow(["gpu", "engine", "precision", "batch", "p50_ms", "p95_ms", "p99_ms", "img_s", "top1"])
+        for r in rows:
+            w.writerow(r + [f"{top1:.2f}"])
+
+
+# ============================================================================
+# PyTorch
+# ============================================================================
+def bench(precision):
+    # TF32 switches: ON only for "tf32", OFF for the others
     torch.backends.cudnn.allow_tf32 = precision == "tf32"
     torch.backends.cuda.matmul.allow_tf32 = precision == "tf32"
-
-    dtype = {"fp32": torch.float32, "tf32": torch.float32,
-             "fp16": torch.float16, "bf16": torch.bfloat16}[precision]
-    if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
-        sys.exit("this GPU has no BF16 (for example the T4): skipped")
+    dtype = {"fp32": torch.float32, "tf32": torch.float32, "fp16": torch.float16}[precision]
 
     model = resnet50(weights=WEIGHTS).eval().cuda().to(dtype)
-    return model, dtype
-
-
-def bench(precision):
-    model, dtype = setup(precision)
     gpu = torch.cuda.get_device_name()
-    print(f"== {precision} on {gpu}")
+    print(f"== pytorch {precision} on {gpu}")
     rows = []
 
     with torch.inference_mode():
@@ -84,39 +90,46 @@ def bench(precision):
         top1 = 100 * correct / 9000
         print(f"top-1 accuracy: {top1:.2f}%")
 
-    # 3. add the rows to the CSV (one row per batch size, same top-1 on each)
-    os.makedirs("results", exist_ok=True)
-    new_file = not os.path.exists(CSV_FILE)
-    with open(CSV_FILE, "a", newline="") as f:
-        w = csv.writer(f)
-        if new_file:
-            w.writerow(["gpu", "engine", "precision", "batch", "p50_ms", "p95_ms", "p99_ms", "img_s", "top1"])
-        for r in rows:
-            w.writerow(r + [f"{top1:.2f}"])
+    save_rows(rows, top1)
 
-def ort_bench():
+
+# ============================================================================
+# TensorRT (through ONNX Runtime)
+# ============================================================================
+def trt(precision):
     import onnxruntime as ort
-    
-    sess = ort.InferenceSession(ONNX_FILE, providers=["CUDAExecutionProvider"])
+    import tensorrt            # loads the TensorRT libraries, so ONNX Runtime finds them
+    if precision == "fp16":
+        trt_options = {"trt_fp16_enable": True}         # FP16 inside TensorRT
+    else:
+        sys.exit(f"trt {precision}: not supported yet")
+    providers = [("TensorrtExecutionProvider", trt_options), "CUDAExecutionProvider"]
+
+    sess = ort.InferenceSession(ONNX_FILE, providers=providers)
     gpu = torch.cuda.get_device_name()
+    print(f"== tensorrt {precision} on {gpu}")
+    print("providers:", sess.get_providers())         # TensorrtExecutionProvider must be first
     rows = []
 
-    
+    # 1. latency and throughput. NOTE: input is NumPy (on the CPU), so each run
+    #    also copies the input to the GPU and the output back.
+    #    The first run of each batch size BUILDS the TensorRT engine (slow):
+    #    that happens in the warm-up, so it is not counted.
     for bs in [1, 8, 32, 128, 256]:
         x = np.random.randn(bs, 3, 224, 224).astype(np.float32)
-        for _ in range(50):                      # warm-up
+        for _ in range(50):                             # warm-up, not counted
             sess.run(None, {"input": x})
         times = []
         for _ in range(300):
             t0 = time.perf_counter()
-            sess.run(None, {"input": x})
+            sess.run(None, {"input": x})                # returns when the result is ready
             times.append((time.perf_counter() - t0) * 1000)
         p50, p95, p99 = np.percentile(times, [50, 95, 99])
         img_s = bs * 1000 / p50
         print(f"bs={bs:>3}  p50={p50:.2f}ms  p95={p95:.2f}ms  p99={p99:.2f}ms  {img_s:.0f} img/s")
-        rows.append([gpu, "ort-cuda", "fp32", bs, f"{p50:.3f}", f"{p95:.3f}", f"{p99:.3f}", f"{img_s:.1f}"])
+        rows.append([gpu, "tensorrt", precision, bs, f"{p50:.3f}", f"{p95:.3f}", f"{p99:.3f}", f"{img_s:.1f}"])
 
-    
+    # 2. accuracy on the same 9000 test images
     correct = 0
     for x, y in DataLoader(load_test_set(), batch_size=256, num_workers=8):
         out = sess.run(None, {"input": x.numpy()})[0]
@@ -124,17 +137,13 @@ def ort_bench():
     top1 = 100 * correct / 9000
     print(f"top-1 accuracy: {top1:.2f}%")
 
-    
-    with open(CSV_FILE, "a", newline="") as f:
-        w = csv.writer(f)
-        for r in rows:
-            w.writerow(r + [f"{top1:.2f}"])
+    save_rows(rows, top1)
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "download":
         download()
-    elif sys.argv[1] == "ort_bench":
-            ort_bench()
-    else:
-        bench(sys.argv[2] if len(sys.argv) > 2 else "fp32")
+    elif sys.argv[1] == "bench":
+        bench(sys.argv[2])
+    elif sys.argv[1] == "trt":
+        trt(sys.argv[2])
