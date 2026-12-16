@@ -97,8 +97,8 @@ def bench(precision):
 # TensorRT (through ONNX Runtime)
 # ============================================================================
 def trt(precision):
-    import onnxruntime as ort
-    import tensorrt            # loads the TensorRT libraries, so ONNX Runtime finds them
+    import tensorrt
+    import onnxruntime as ort          
     if precision == "fp16":
         trt_options = {"trt_fp16_enable": True}         # FP16 inside TensorRT
     else:
@@ -108,13 +108,13 @@ def trt(precision):
     sess = ort.InferenceSession(ONNX_FILE, providers=providers)
     gpu = torch.cuda.get_device_name()
     print(f"== tensorrt {precision} on {gpu}")
-    print("providers:", sess.get_providers())         # TensorrtExecutionProvider must be first
+    print("providers:", sess.get_providers()) 
+    
+    if sess.get_providers()[0] != "TensorrtExecutionProvider":
+        sys.exit("TensorRT did not load: stopping")        
     rows = []
 
-    # 1. latency and throughput. NOTE: input is NumPy (on the CPU), so each run
-    #    also copies the input to the GPU and the output back.
-    #    The first run of each batch size BUILDS the TensorRT engine (slow):
-    #    that happens in the warm-up, so it is not counted.
+    
     for bs in [1, 8, 32, 128, 256]:
         x = np.random.randn(bs, 3, 224, 224).astype(np.float32)
         for _ in range(50):                             # warm-up, not counted
