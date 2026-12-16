@@ -1,5 +1,5 @@
 # ResNet-50 in PyTorch, with different precisions.
-#   python resnet.py download          (login node: gets data + weights)
+#   python resnet.py download          (gets data + weights)
 #   python resnet.py bench fp32        (GPU node)
 # precisions: fp32, tf32, fp16, bf16
 # Every run adds its rows to results/results.csv
@@ -37,7 +37,7 @@ def download():
 
 
 def setup(precision):
-    """Return (model, dtype, memory_format) for this precision."""
+    """Return (model, dtype) for this precision."""
     # TF32 switches: ON only for "tf32", OFF for all others
     torch.backends.cudnn.allow_tf32 = precision == "tf32"
     torch.backends.cuda.matmul.allow_tf32 = precision == "tf32"
