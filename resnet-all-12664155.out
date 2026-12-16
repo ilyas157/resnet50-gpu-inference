@@ -1,0 +1,64 @@
+slurmstepd: info: Setting TMPDIR to /scratch/12664155. Previous errors about TMPDIR can be discarded
+name, driver_version
+NVIDIA A100-PCIE-40GB, 580.178.04
+== pytorch fp32 on NVIDIA A100-PCIE-40GB
+bs=  1  p50=6.11ms  p95=6.12ms  p99=6.13ms  164 img/s
+bs=  8  p50=7.02ms  p95=7.25ms  p99=7.50ms  1139 img/s
+bs= 32  p50=21.04ms  p95=21.27ms  p99=21.29ms  1521 img/s
+bs=128  p50=80.61ms  p95=81.11ms  p99=81.21ms  1588 img/s
+bs=256  p50=159.98ms  p95=161.06ms  p99=161.42ms  1600 img/s
+top-1 accuracy: 69.76%
+== pytorch tf32 on NVIDIA A100-PCIE-40GB
+bs=  1  p50=6.54ms  p95=6.56ms  p99=6.57ms  153 img/s
+bs=  8  p50=6.83ms  p95=6.84ms  p99=6.85ms  1172 img/s
+bs= 32  p50=12.19ms  p95=12.24ms  p99=12.36ms  2626 img/s
+bs=128  p50=44.83ms  p95=45.03ms  p99=45.16ms  2855 img/s
+bs=256  p50=88.33ms  p95=88.70ms  p99=88.79ms  2898 img/s
+top-1 accuracy: 69.77%
+== pytorch fp16 on NVIDIA A100-PCIE-40GB
+bs=  1  p50=8.08ms  p95=8.10ms  p99=8.12ms  124 img/s
+bs=  8  p50=7.62ms  p95=7.65ms  p99=7.65ms  1050 img/s
+bs= 32  p50=7.91ms  p95=7.97ms  p99=8.15ms  4045 img/s
+bs=128  p50=28.33ms  p95=28.54ms  p99=28.55ms  4518 img/s
+bs=256  p50=54.68ms  p95=55.01ms  p99=55.09ms  4682 img/s
+top-1 accuracy: 69.80%
+2026-12-16 15:45:29.370091433 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542501, index: 1, mask: {2, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370094868 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542500, index: 0, mask: {1, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370105799 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542502, index: 2, mask: {3, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370130840 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542503, index: 3, mask: {4, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370142826 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542504, index: 4, mask: {5, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370171017 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542505, index: 5, mask: {6, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370188903 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542506, index: 6, mask: {7, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370216678 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542507, index: 7, mask: {8, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370261530 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542508, index: 8, mask: {9, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370288906 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542510, index: 10, mask: {11, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370301341 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542509, index: 9, mask: {10, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370309174 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542511, index: 11, mask: {12, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370336953 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542512, index: 12, mask: {13, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370373268 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542513, index: 13, mask: {14, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370400661 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542514, index: 14, mask: {15, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370412457 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542515, index: 15, mask: {16, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370434082 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542516, index: 16, mask: {17, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370450851 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542517, index: 17, mask: {18, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370480558 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542518, index: 18, mask: {19, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370516266 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542519, index: 19, mask: {20, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370542270 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542520, index: 20, mask: {21, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370567897 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542521, index: 21, mask: {22, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370599264 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542522, index: 22, mask: {23, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370620102 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542523, index: 23, mask: {24, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370649270 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542524, index: 24, mask: {25, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370672420 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542525, index: 25, mask: {26, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370694127 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542526, index: 26, mask: {27, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370715413 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542527, index: 27, mask: {28, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370737202 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542528, index: 28, mask: {29, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.370776493 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542529, index: 29, mask: {30, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:29.371771314 [E:onnxruntime:Default, env.cc:251 ThreadMain] pthread_setaffinity_np failed for thread: 1542530, index: 30, mask: {31, }, error code: 22 error msg: Invalid argument. Specify the number of threads explicitly so the affinity is not set.
+2026-12-16 15:45:30.166465890 [W:onnxruntime:Default, onnxruntime_pybind_state.cc:515 CreateExecutionProviderInstance] Failed to create TensorrtExecutionProvider. Please reference https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html#requirements to ensure all dependencies are met.
+== tensorrt fp16 on NVIDIA A100-PCIE-40GB
+providers: ['CUDAExecutionProvider', 'CPUExecutionProvider']
+bs=  1  p50=3.17ms  p95=3.19ms  p99=3.20ms  316 img/s
+bs=  8  p50=3.98ms  p95=6.51ms  p99=6.52ms  2011 img/s
+bs= 32  p50=9.87ms  p95=9.97ms  p99=10.00ms  3242 img/s
+bs=128  p50=35.11ms  p95=35.53ms  p99=35.56ms  3646 img/s
+bs=256  p50=69.84ms  p95=70.15ms  p99=70.24ms  3666 img/s
+top-1 accuracy: 69.78%
