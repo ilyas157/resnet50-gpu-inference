@@ -8,4 +8,3 @@
 # source ~/venvs/pah/bin/activate
 
 python resnet.py bench fp32
-python resnet.py bench tf32
