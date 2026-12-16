@@ -1,7 +1,4 @@
 # ResNet-50 baseline.
-#   python resnet.py download      (login node: gets data + weights)
-#   python resnet.py bench fp32    (GPU node)
-#   python resnet.py bench tf32    (GPU node)
 import os, sys, time, tarfile
 import numpy as np
 import torch
@@ -9,8 +6,10 @@ from torch.utils.data import DataLoader, Subset
 from torchvision import datasets
 from torchvision.models import resnet50, ResNet50_Weights
 
-os.environ.setdefault("TORCH_HOME", "models")          # weights saved in ./models
-DATA = "data/imagenetv2-matched-frequency-format-val"
+# Big files (data + weights) go in $STORE, not in the repo / home
+BASE = os.path.join(os.environ.get("STORE", "."), "resnet50-gpu-inference")
+os.environ.setdefault("TORCH_HOME", f"{BASE}/models")  # weights saved here
+DATA = f"{BASE}/data/imagenetv2-matched-frequency-format-val"
 WEIGHTS = ResNet50_Weights.IMAGENET1K_V2
 
 
@@ -26,16 +25,15 @@ def load_test_set():
 def download():
     from huggingface_hub import hf_hub_download
     tar = hf_hub_download("vaishaal/ImageNetV2", "imagenetv2-matched-frequency.tar.gz",
-                          repo_type="dataset", local_dir="data")
-    tarfile.open(tar).extractall("data")
+                          repo_type="dataset", local_dir=f"{BASE}/data")
+    tarfile.open(tar).extractall(f"{BASE}/data")
     resnet50(weights=WEIGHTS)                           # downloads the weights
     print("test images:", len(load_test_set()), "(expect 9000)")
 
 
-def bench(precision):
-    tf32 = precision == "tf32"
-    torch.backends.cudnn.allow_tf32 = False # real FP32 for convolutions
-    torch.backends.cuda.matmul.allow_tf32 = False   # real FP32 for the last layer
+def bench():
+    torch.backends.cudnn.allow_tf32 = False             # real FP32 for convolutions
+    torch.backends.cuda.matmul.allow_tf32 = False       # real FP32 for the last layer
     model = resnet50(weights=WEIGHTS).eval().cuda()
 
     with torch.inference_mode():
@@ -63,4 +61,4 @@ def bench(precision):
 
 
 if __name__ == "__main__":
-    download() if sys.argv[1] == "download" else bench(sys.argv[2])
+    download() if sys.argv[1] == "download" else bench()
