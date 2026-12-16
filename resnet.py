@@ -2,6 +2,8 @@
 #   python resnet.py download        (login node: gets data + weights)
 #   python resnet.py bench fp32      (GPU node: PyTorch, precisions fp32 tf32 fp16)
 #   python resnet.py trt fp16        (GPU node: TensorRT through ONNX Runtime)
+#   python resnet.py calibrate       (GPU node, once: makes the INT8 calibration table)
+#   python resnet.py trt int8        (GPU node: TensorRT INT8, needs the table above)
 # The ONNX file is made once with: python engines.py export
 # Every run adds its rows to results/results.csv
 import os, sys, time, tarfile, csv
@@ -27,6 +29,12 @@ def load_test_set():
     ds.samples = [(path, int(ds.classes[label])) for path, label in ds.samples]
     # 10 images per class: keep the 1st of each class for INT8 later, test on the 9 others
     return Subset(ds, [i for i in range(len(ds)) if i % 10 != 0])
+
+
+def load_calib_set():
+    ds = load_test_set().dataset        # the full 10,000-image folder, labels fixed
+    # the 1st image of each class: exactly the 1000 images the test set skips
+    return Subset(ds, [i for i in range(len(ds)) if i % 10 == 0])
 
 
 def download():
@@ -101,6 +109,10 @@ def trt(precision):
     import onnxruntime as ort          
     if precision == "fp16":
         trt_options = {"trt_fp16_enable": True}         # FP16 inside TensorRT
+    elif precision == "int8":
+        trt_options = {"trt_int8_enable": True,         # INT8 inside TensorRT
+                       "trt_fp16_enable": True,         # layers not in INT8 use FP16, not FP32
+                       "trt_int8_calibration_table_name": "calibration.flatbuffers"}  # from: calibrate
     else:
         sys.exit(f"trt {precision}: not supported yet")
     providers = [("TensorrtExecutionProvider", trt_options), "CUDAExecutionProvider"]
@@ -140,6 +152,39 @@ def trt(precision):
     save_rows(rows, top1)
 
 
+# ============================================================================
+# INT8 calibration (run once, before: trt int8)
+# ============================================================================
+def calibrate():
+    """Run the 1000 calibration images through the model, record the range of
+    values in every layer, and save it as calibration.flatbuffers (in this folder)."""
+    from onnxruntime.quantization import (CalibrationDataReader, create_calibrator,
+                                          write_calibration_table, CalibrationMethod)
+    batches = iter(DataLoader(load_calib_set(), batch_size=32))
+
+    class Reader(CalibrationDataReader):
+        """Gives the calibration tool n batches, then None (= stop)."""
+        def __init__(self, n):
+            self.n = n
+        def get_next(self):
+            if self.n == 0:
+                return None
+            self.n -= 1
+            batch = next(batches, None)
+            return None if batch is None else {"input": batch[0].numpy()}
+
+    # copy of the model where every layer's output is visible (saved in $STORE)
+    cal = create_calibrator(ONNX_FILE, [], augmented_model_path=f"{BASE}/augmented.onnx",
+                            calibrate_method=CalibrationMethod.MinMax)
+    cal.set_execution_providers(["CUDAExecutionProvider"])
+    # 16 rounds x 2 batches x 32 images = all 1000 images. Small rounds keep the
+    # memory low: the tool keeps every layer's output until the end of a round.
+    for _ in range(16):
+        cal.collect_data(Reader(2))
+    write_calibration_table(cal.compute_range())
+    print("saved calibration.flatbuffers (+ .cache and .json you can read)")
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "download":
         download()
@@ -147,3 +192,5 @@ if __name__ == "__main__":
         bench(sys.argv[2])
     elif sys.argv[1] == "trt":
         trt(sys.argv[2])
+    elif sys.argv[1] == "calibrate":
+        calibrate()
