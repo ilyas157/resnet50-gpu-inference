@@ -1,11 +1,13 @@
 # ResNet-50: PyTorch precisions + TensorRT (through ONNX Runtime).
 #   python resnet.py download        (login node: gets data + weights)
 #   python resnet.py bench fp32      (GPU node: PyTorch, precisions fp32 tf32 fp16)
-#   python resnet.py bench fp32 30   (GPU node: same, with 30% of the weights pruned)
+#   python resnet.py bench fp32 unstructured 30   (30% of the weights set to 0)
+#   python resnet.py bench fp32 structured 30     (30% of the filters removed)
 #   python resnet.py trt fp16        (GPU node: TensorRT through ONNX Runtime)
 #   python resnet.py calibrate       (GPU node, once: makes the INT8 calibration table)
 #   python resnet.py trt int8        (GPU node: TensorRT INT8, needs the table above)
-# The ONNX file is made once with: python engines.py export
+#   python resnet.py trt fp16_semistructured (GPU node: TensorRT FP16 on the semi-structured (2:4) model)
+# The ONNX files are made once with: python engines.py export / export_semistructured
 # Every run adds its rows to results/results.csv
 import os, sys, time, tarfile, csv
 import numpy as np
@@ -21,6 +23,7 @@ DATA = f"{BASE}/data/imagenetv2-matched-frequency-format-val"
 WEIGHTS = ResNet50_Weights.IMAGENET1K_V2
 CSV_FILE = "results/results.csv"                       # small, stays in the repo
 ONNX_FILE = f"{BASE}/resnet50.onnx"                    # made by: python engines.py export
+ONNX_SEMI_FILE = f"{BASE}/resnet50_semistructured.onnx"        # made by: python engines.py export_semistructured
 
 
 def load_test_set():
@@ -62,7 +65,46 @@ def save_rows(rows, top1):
 # ============================================================================
 # PyTorch
 # ============================================================================
-def bench(precision, prune_pct=0):
+def prune_semistructured(model):
+    """Semi-structured pruning (the "2:4" pattern): for every filter and every kernel position,
+    look at the input channels in groups of 4, keep the 2 biggest weights and set
+    the other 2 to 0. That is the pattern the A100 sparse Tensor Cores can skip.
+    No retraining."""
+    for m in model.modules():
+        if isinstance(m, torch.nn.Conv2d) and m.in_channels % 4 == 0:
+            w = m.weight.data                                   # (out, in, kh, kw)
+        elif isinstance(m, torch.nn.Linear) and m.in_features % 4 == 0:
+            w = m.weight.data[:, :, None, None]                 # treat as (out, in, 1, 1)
+        else:
+            continue                        # e.g. the first conv: only 3 input channels
+        o, i, h, k = w.shape
+        g = w.permute(0, 2, 3, 1).reshape(-1, 4)                # rows of 4 input channels
+        keep = g.abs().topk(2, dim=1).indices                   # the 2 biggest in each row
+        mask = torch.zeros_like(g).scatter_(1, keep, 1.0)       # 1 = keep, 0 = remove
+        new = (g * mask).reshape(o, h, k, i).permute(0, 3, 1, 2)
+        m.weight.data = new.reshape(m.weight.shape).contiguous()
+
+
+def shrink(conv, bn, next_conv, keep):
+    """Structured pruning of one conv: keep only its `keep` share of filters (the ones
+    with the biggest absolute weights), and cut the matching BatchNorm channels and
+    the matching input channels of the next conv. Returns the 3 new, smaller layers."""
+    k = max(1, int(conv.out_channels * keep))
+    score = conv.weight.abs().sum(dim=(1, 2, 3))            # one score per filter
+    idx = score.argsort(descending=True)[:k].sort().values  # filters to keep
+    new_conv = torch.nn.Conv2d(conv.in_channels, k, conv.kernel_size, conv.stride,
+                               conv.padding, bias=False)
+    new_conv.weight.data = conv.weight.data[idx].clone()
+    new_bn = torch.nn.BatchNorm2d(k)
+    for name in ["weight", "bias", "running_mean", "running_var"]:
+        getattr(new_bn, name).data = getattr(bn, name).data[idx].clone()
+    new_next = torch.nn.Conv2d(k, next_conv.out_channels, next_conv.kernel_size,
+                               next_conv.stride, next_conv.padding, bias=False)
+    new_next.weight.data = next_conv.weight.data[:, idx].clone()
+    return new_conv, new_bn, new_next
+
+
+def bench(precision, prune_kind=None, pct=0):
     # TF32 switches: ON only for "tf32", OFF for the others
     torch.backends.cudnn.allow_tf32 = precision == "tf32"
     torch.backends.cuda.matmul.allow_tf32 = precision == "tf32"
@@ -70,15 +112,28 @@ def bench(precision, prune_pct=0):
 
     model = resnet50(weights=WEIGHTS).eval()
     engine = "pytorch"
-    if prune_pct > 0:
-        # Unstructured pruning: in every conv / linear layer, set the prune_pct %
+    if prune_kind == "structured":
+        # Structured pruning: inside every block, remove pct % of the filters of
+        # conv1 and conv2 (the block's input/output sizes stay the same,
+        # because of the shortcut connection). No retraining.
+        before = sum(p.numel() for p in model.parameters())
+        for layer in [model.layer1, model.layer2, model.layer3, model.layer4]:
+            for b in layer:
+                b.conv1, b.bn1, b.conv2 = shrink(b.conv1, b.bn1, b.conv2, 1 - pct / 100)
+                b.conv2, b.bn2, b.conv3 = shrink(b.conv2, b.bn2, b.conv3, 1 - pct / 100)
+        model.eval()                                # the new BatchNorm layers too
+        after = sum(p.numel() for p in model.parameters())
+        print(f"parameters: {before / 1e6:.1f} M -> {after / 1e6:.1f} M")
+        engine = f"pytorch-sprune{pct}"
+    elif prune_kind == "unstructured":
+        # Unstructured pruning: in every conv / linear layer, set the pct %
         # smallest weights (by absolute value) to 0. No retraining.
         import torch.nn.utils.prune as prune
         for m in model.modules():
             if isinstance(m, (torch.nn.Conv2d, torch.nn.Linear)):
-                prune.l1_unstructured(m, name="weight", amount=prune_pct / 100)
+                prune.l1_unstructured(m, name="weight", amount=pct / 100)
                 prune.remove(m, "weight")           # make the zeros permanent
-        engine = f"pytorch-prune{prune_pct}"
+        engine = f"pytorch-prune{pct}"
         # check: how many weights are really 0 now
         w = [m.weight for m in model.modules() if isinstance(m, (torch.nn.Conv2d, torch.nn.Linear))]
         zeros = sum((p == 0).sum().item() for p in w) / sum(p.numel() for p in w)
@@ -123,20 +178,27 @@ def bench(precision, prune_pct=0):
 # ============================================================================
 def trt(precision):
     import tensorrt
-    import onnxruntime as ort          
+    import onnxruntime as ort
+    onnx_file, engine = ONNX_FILE, "tensorrt"
     if precision == "fp16":
         trt_options = {"trt_fp16_enable": True}         # FP16 inside TensorRT
     elif precision == "int8":
         trt_options = {"trt_int8_enable": True,         # INT8 inside TensorRT
                        "trt_fp16_enable": True,         # layers not in INT8 use FP16, not FP32
                        "trt_int8_calibration_table_name": "calibration.flatbuffers"}  # from: calibrate
+    elif precision == "fp16_semistructured":
+        # same as fp16, but on the semi-structured (2:4) model, and TensorRT may use the
+        # A100 sparse Tensor Cores (they skip the 2 zeros in each group of 4)
+        trt_options = {"trt_fp16_enable": True,
+                       "trt_sparsity_enable": True}
+        onnx_file, engine, precision = ONNX_SEMI_FILE, "tensorrt-semistructured", "fp16"
     else:
         sys.exit(f"trt {precision}: not supported yet")
     providers = [("TensorrtExecutionProvider", trt_options), "CUDAExecutionProvider"]
 
-    sess = ort.InferenceSession(ONNX_FILE, providers=providers)
+    sess = ort.InferenceSession(onnx_file, providers=providers)
     gpu = torch.cuda.get_device_name()
-    print(f"== tensorrt {precision} on {gpu}")
+    print(f"== {engine} {precision} on {gpu}")
     print("providers:", sess.get_providers()) 
     
     if sess.get_providers()[0] != "TensorrtExecutionProvider":
@@ -156,7 +218,7 @@ def trt(precision):
         p50, p95, p99 = np.percentile(times, [50, 95, 99])
         img_s = bs * 1000 / p50
         print(f"bs={bs:>3}  p50={p50:.2f}ms  p95={p95:.2f}ms  p99={p99:.2f}ms  {img_s:.0f} img/s")
-        rows.append([gpu, "tensorrt", precision, bs, f"{p50:.3f}", f"{p95:.3f}", f"{p99:.3f}", f"{img_s:.1f}"])
+        rows.append([gpu, engine, precision, bs, f"{p50:.3f}", f"{p95:.3f}", f"{p99:.3f}", f"{img_s:.1f}"])
 
     # 2. accuracy on the same 9000 test images
     correct = 0
@@ -206,7 +268,10 @@ if __name__ == "__main__":
     if sys.argv[1] == "download":
         download()
     elif sys.argv[1] == "bench":
-        bench(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 0)
+        # e.g. "bench fp32" or "bench fp32 structured 30"
+        kind = sys.argv[3] if len(sys.argv) > 3 else None
+        pct = int(sys.argv[4]) if len(sys.argv) > 4 else 0
+        bench(sys.argv[2], kind, pct)
     elif sys.argv[1] == "trt":
         trt(sys.argv[2])
     elif sys.argv[1] == "calibrate":
