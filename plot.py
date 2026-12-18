@@ -52,7 +52,6 @@ for gpu in all_rows["gpu"].unique():
     ax2.set_xlabel("batch size")
     ax2.set_ylabel("images / second - higher is better")
     ax2.set_title("Throughput")
-    ax2.legend(frameon=False)
 
     # 3. Trade-off: accuracy vs throughput at batch 256 (same colors as the legend)
     b256 = main[main["batch"] == 256]
@@ -61,12 +60,14 @@ for gpu in all_rows["gpu"].unique():
     ax3.set_xlabel("images / second at batch 256")
     ax3.set_ylabel("top-1 accuracy (%)")
     ax3.set_title("Trade-off: speed vs accuracy")
-    ax3.set_ylim(b256["top1"].min() - 2, b256["top1"].max() + 1)
-    ax3.legend(frameon=False, fontsize=9, loc="lower left")
+    ax3.set_ylim(0, b256["top1"].max() + 5)          # accuracy axis starts at 0
 
     for ax in (ax1, ax2, ax3):
         style(ax)
-    plt.tight_layout()
+    # one legend for the 3 charts, under them (same colors everywhere)
+    handles, labels = ax2.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=4, frameon=False)
+    plt.tight_layout(rect=[0, 0.12, 1, 1])
     plt.savefig(f"results/results_{short}.png", dpi=150)
     plt.close()
     print(f"saved results/results_{short}.png")
