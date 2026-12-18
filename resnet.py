@@ -3,11 +3,12 @@
 #   python resnet.py bench fp32      (GPU node: PyTorch, precisions fp32 tf32 fp16)
 #   python resnet.py bench fp32 unstructured 30   (30% of the weights set to 0)
 #   python resnet.py bench fp32 structured 30     (30% of the filters removed)
-#   python resnet.py bench fp32 semistructured    (2 of every 4 weights set to 0 = 50%)
 #   python resnet.py trt fp16        (GPU node: TensorRT through ONNX Runtime)
 #   python resnet.py calibrate       (GPU node, once: makes the INT8 calibration table)
 #   python resnet.py trt int8        (GPU node: TensorRT INT8, needs the table above)
-# The ONNX file is made once with: python engines.py export
+#   python resnet.py trtdirect dense          (GPU node: TensorRT directly, FP16, normal model)
+#   python resnet.py trtdirect semistructured (GPU node: same, semi-structured model + sparse Tensor Cores)
+# The ONNX files are made once with: python engines.py export / export_semistructured
 # Every run adds its rows to results/results.csv
 import os, sys, time, tarfile, csv
 import numpy as np
@@ -23,6 +24,7 @@ DATA = f"{BASE}/data/imagenetv2-matched-frequency-format-val"
 WEIGHTS = ResNet50_Weights.IMAGENET1K_V2
 CSV_FILE = "results/results.csv"                       # small, stays in the repo
 ONNX_FILE = f"{BASE}/resnet50.onnx"                    # made by: python engines.py export
+ONNX_SEMI_FILE = f"{BASE}/resnet50_semistructured.onnx"  # made by: python engines.py export_semistructured
 
 
 def load_test_set():
@@ -124,14 +126,6 @@ def bench(precision, prune_kind=None, pct=0):
         after = sum(p.numel() for p in model.parameters())
         print(f"parameters: {before / 1e6:.1f} M -> {after / 1e6:.1f} M")
         engine = f"pytorch-sprune{pct}"
-    elif prune_kind == "semistructured":
-        # Semi-structured pruning (2:4): in every group of 4 input channels,
-        # keep the 2 biggest weights, set the other 2 to 0 (always 50%). No retraining.
-        prune_semistructured(model)
-        engine = "pytorch-semistructured"
-        w = [m.weight for m in model.modules() if isinstance(m, (torch.nn.Conv2d, torch.nn.Linear))]
-        zeros = sum((p == 0).sum().item() for p in w) / sum(p.numel() for p in w)
-        print(f"zero weights: {100 * zeros:.1f}%")
     elif prune_kind == "unstructured":
         # Unstructured pruning: in every conv / linear layer, set the pct %
         # smallest weights (by absolute value) to 0. No retraining.
@@ -233,6 +227,82 @@ def trt(precision):
 
 
 # ============================================================================
+# TensorRT directly (no ONNX Runtime): needed for semi-structured pruning,
+# because ONNX Runtime 1.14 has no option to turn on sparse Tensor Cores.
+# ============================================================================
+def build_engine(onnx_file, bs, semistructured):
+    """Build a TensorRT FP16 engine for batches of 1 .. bs (tuned for bs)."""
+    import tensorrt as trt
+    logger = trt.Logger(trt.Logger.INFO)      # INFO: also prints which layers use sparse math
+    builder = trt.Builder(logger)
+    network = builder.create_network(1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH))
+    parser = trt.OnnxParser(network, logger)
+    with open(onnx_file, "rb") as f:
+        if not parser.parse(f.read()):
+            sys.exit(f"could not read {onnx_file}: {parser.get_error(0)}")
+    config = builder.create_builder_config()
+    config.set_flag(trt.BuilderFlag.FP16)
+    if semistructured:
+        config.set_flag(trt.BuilderFlag.SPARSE_WEIGHTS)   # use the 2:4 zeros (sparse Tensor Cores)
+    profile = builder.create_optimization_profile()
+    profile.set_shape("input", (1, 3, 224, 224), (bs, 3, 224, 224), (bs, 3, 224, 224))
+    config.add_optimization_profile(profile)
+    plan = builder.build_serialized_network(network, config)
+    trt_engine = trt.Runtime(logger).deserialize_cuda_engine(plan)
+    # return the engine too: it must stay alive as long as its context is used
+    return trt_engine, trt_engine.create_execution_context()
+
+
+def run_engine(context, x):
+    """Run one batch x (float32, already on the GPU). Returns the logits, on the GPU."""
+    y = torch.empty(x.shape[0], 1000, device="cuda")
+    context.set_input_shape("input", tuple(x.shape))
+    context.set_tensor_address("input", x.data_ptr())     # read the input from GPU memory
+    context.set_tensor_address("logits", y.data_ptr())    # write the output to GPU memory
+    context.execute_async_v3(torch.cuda.current_stream().cuda_stream)
+    return y
+
+
+def trtdirect(model_kind):
+    """model_kind: "dense" (normal model) or "semistructured" (2:4 model, sparse on)."""
+    semistructured = model_kind == "semistructured"
+    onnx_file = ONNX_SEMI_FILE if semistructured else ONNX_FILE
+    engine = "tensorrt-direct-semistructured" if semistructured else "tensorrt-direct"
+    gpu = torch.cuda.get_device_name()
+    print(f"== {engine} fp16 on {gpu}")
+    rows = []
+
+    # 1. latency and throughput, input already on the GPU (same as the PyTorch test).
+    #    One engine per batch size, so each one is tuned for its batch size.
+    for bs in [1, 8, 32, 128, 256]:
+        trt_engine, context = build_engine(onnx_file, bs, semistructured)
+        x = torch.randn(bs, 3, 224, 224, device="cuda")
+        for _ in range(50):                             # warm-up, not counted
+            run_engine(context, x)
+        times = []
+        for _ in range(300):
+            torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            run_engine(context, x)
+            torch.cuda.synchronize()                    # wait for the GPU to finish
+            times.append((time.perf_counter() - t0) * 1000)
+        p50, p95, p99 = np.percentile(times, [50, 95, 99])
+        img_s = bs * 1000 / p50
+        print(f"bs={bs:>3}  p50={p50:.2f}ms  p95={p95:.2f}ms  p99={p99:.2f}ms  {img_s:.0f} img/s")
+        rows.append([gpu, engine, "fp16", bs, f"{p50:.3f}", f"{p95:.3f}", f"{p99:.3f}", f"{img_s:.1f}"])
+
+    # 2. accuracy on the same 9000 test images (with the batch-256 engine)
+    correct = 0
+    for x, y in DataLoader(load_test_set(), batch_size=256, num_workers=8):
+        out = run_engine(context, x.cuda().contiguous())
+        correct += (out.argmax(1).cpu() == y).sum().item()
+    top1 = 100 * correct / 9000
+    print(f"top-1 accuracy: {top1:.2f}%")
+
+    save_rows(rows, top1)
+
+
+# ============================================================================
 # INT8 calibration (run once, before: trt int8)
 # ============================================================================
 def calibrate():
@@ -275,5 +345,7 @@ if __name__ == "__main__":
         bench(sys.argv[2], kind, pct)
     elif sys.argv[1] == "trt":
         trt(sys.argv[2])
+    elif sys.argv[1] == "trtdirect":
+        trtdirect(sys.argv[2])
     elif sys.argv[1] == "calibrate":
         calibrate()

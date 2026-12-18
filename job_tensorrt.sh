@@ -10,3 +10,7 @@
 python -u resnet.py trt fp16
 python -u resnet.py calibrate
 python -u resnet.py trt int8
+
+# TensorRT directly (no ONNX Runtime): normal model vs semi-structured (2:4) model
+python -u resnet.py trtdirect dense
+python -u resnet.py trtdirect semistructured

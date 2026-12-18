@@ -25,7 +25,7 @@ for gpu in all_rows["gpu"].unique():
     # ========================================================================
     # Picture 1: precisions and engines (no pruning rows)
     # ========================================================================
-    main = df[~df["engine"].str.contains("prune|structured")]
+    main = df[~df["engine"].str.startswith("pytorch-")]      # all but the PyTorch pruning rows
     versions = list(dict.fromkeys(main["version"]))
     color = {v: COLORS[i] for i, v in enumerate(versions)}
 
@@ -75,20 +75,18 @@ for gpu in all_rows["gpu"].unique():
     # Picture 2: pruning (FP32), compared with the unpruned FP32 baseline = 0 %
     # ========================================================================
     p = df[(df["precision"] == "fp32")
-           & df["engine"].str.match(r"pytorch(-s?prune\d+|-semistructured)?$")].copy()
-    if not p["engine"].str.contains("prune|structured").any():
+           & df["engine"].str.match(r"pytorch(-s?prune\d+)?$")].copy()
+    if not p["engine"].str.contains("prune").any():
         continue
     p["pct"] = p["engine"].str.extract(r"prune(\d+)", expand=False).fillna(0).astype(int)
-    p.loc[p["engine"] == "pytorch-semistructured", "pct"] = 50     # 2:4 = always 50 %
 
     fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(16, 4.8))
     fig.suptitle(f"Pruning of ResNet-50 (PyTorch FP32, no retraining) on {gpu}", fontsize=13)
     kinds = [("unstructured (weights set to 0)", r"pytorch(-prune\d+)?$", COLORS[0]),
-             ("structured (filters removed)", r"pytorch(-sprune\d+)?$", COLORS[1]),
-             ("semi-structured (2 of every 4 set to 0)", r"pytorch(-semistructured)?$", COLORS[2])]
+             ("structured (filters removed)", r"pytorch(-sprune\d+)?$", COLORS[1])]
     for label, pattern, c in kinds:
         k = p[p["engine"].str.match(pattern)]
-        if not k["engine"].str.contains("prune|structured").any():
+        if not k["engine"].str.contains("prune").any():
             continue                          # this kind was not run
         b1 = k[k["batch"] == 1].sort_values("pct")
         b256 = k[k["batch"] == 256].sort_values("pct")
