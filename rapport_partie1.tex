@@ -1,0 +1,186 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{listings}
+
+\lstset{basicstyle=\ttfamily\small, columns=fullflexible, frame=single}
+
+% Parties à compléter (à supprimer avant le rendu)
+\newcommand{\afaire}[1]{\textcolor{red}{[À compléter : #1]}}
+
+% Figure : affiche un cadre si l'image n'est pas encore générée (python plot.py)
+\newcommand{\fig}[2]{%
+  \IfFileExists{#1}{\includegraphics[width=#2]{#1}}%
+  {\fbox{\parbox{0.9\linewidth}{\centering\vspace{2em}Figure manquante : \texttt{#1}\vspace{2em}}}}}
+
+\title{\textbf{Heterogeneous Programming}\\[0.4em]
+\large Projet : optimisation de l'inférence de ResNet-50 sur GPU A100}
+\author{Ilyas Bouhafid \and Mathis Bohain \and Hugo Dury\\[0.5em]
+\small CY Tech -- Encadrants : Thierry Garcia, Jordan Rey-Jouanchicot}
+\date{Décembre 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+
+%==========================================================================
+\section{Besoin visé}
+%==========================================================================
+
+Nous partons d'un ResNet-50 pré-entraîné (classification d'images, 1\,000 classes) et
+cherchons à rendre son inférence plus rapide sur un GPU NVIDIA A100, sans perdre de
+précision.
+
+Le scénario visé est la \textbf{classification en temps réel} : le service reçoit une
+image à la fois et doit répondre le plus vite possible. La métrique principale est donc la
+\textbf{latence à batch 1}. Nous mesurons aussi le \textbf{débit} pour des batchs plus
+grands, qui correspond au traitement par lots.
+
+%==========================================================================
+\section{Métriques et méthode de mesure}
+%==========================================================================
+
+\subsection{Métriques}
+
+\begin{itemize}
+  \item \textbf{Latence p50, p95, p99} (ms) : la médiane, et le temps des 5~\% et 1~\% de
+        requêtes les plus lentes. En temps réel, ce sont les requêtes lentes que
+        l'utilisateur remarque.
+  \item \textbf{Débit} (images/s) : \(\text{batch} \times 1000 / p50\), pour les batchs 1,
+        8, 32, 128 et 256.
+  \item \textbf{Précision top-1} : part des images de test bien classées.
+  \item \textbf{Taille du modèle} : nombre de paramètres et taille des poids.
+\end{itemize}
+
+\subsection{Données}
+
+Nous utilisons ImageNetV2 (10 images par classe ImageNet). La première image de chaque
+classe (1\,000 images) sert uniquement à la calibration INT8. Les \textbf{9\,000} autres
+forment le jeu de test, \textbf{le même pour toutes les variantes}. Les poids sont ceux de
+\texttt{torchvision} (\texttt{IMAGENET1K\_V2}).
+
+La référence atteint 69,76~\% de top-1. C'est moins que sur ImageNet d'origine (80,9~\%),
+mais c'est normal : ImageNetV2 est un jeu de test plus difficile, sur lequel tous les
+modèles perdent environ 10 points.
+
+\subsection{Mesure du temps}
+
+Pour chaque variante et chaque taille de batch :
+\begin{enumerate}
+  \item 50 exécutions de chauffe, non comptées ;
+  \item 300 exécutions mesurées, une par une, avec \texttt{torch.cuda.synchronize()} avant
+        et après pour attendre la fin du calcul GPU ;
+  \item calcul de p50, p95, p99 et du débit.
+\end{enumerate}
+
+Pour PyTorch et pour TensorRT utilisé directement, l'entrée est déjà sur le GPU. Pour
+TensorRT via ONNX Runtime, la mesure inclut aussi la copie des données entre le CPU et le
+GPU. Cette copie est négligeable à batch 1, mais pas à batch 256 : le débit de TensorRT via
+ONNX Runtime à grand batch est donc sous-estimé.
+
+\textbf{Reproductibilité :} la référence FP32 a été mesurée trois fois, dans trois jobs
+différents ; les résultats varient d'environ 3~\%.
+
+\subsection{Environnement}
+
+GPU NVIDIA A100-PCIE-40GB (supercalculateur CESGA FT3), Python 3.7, PyTorch 1.13.1,
+ONNX Runtime 1.14.1, TensorRT 8.6.1.
+
+%==========================================================================
+\section{Optimisations testées}
+%==========================================================================
+
+\begin{itemize}
+  \item \textbf{Précision (PyTorch).}
+  \begin{itemize}
+    \item \textbf{FP32} : la référence. Sur A100, PyTorch utilise par défaut le TF32 pour
+          les convolutions ; nous le désactivons pour avoir un vrai FP32.
+    \item \textbf{TF32} : calcul en précision réduite sur les Tensor Cores, données en FP32.
+    \item \textbf{FP16} : modèle et entrée en demi-précision.
+  \end{itemize}
+  \item \textbf{Moteur : TensorRT.} Le modèle est exporté au format ONNX, puis exécuté par
+        TensorRT via ONNX Runtime. TensorRT fusionne les couches (par exemple convolution +
+        normalisation + ReLU en une seule opération) et choisit les noyaux les plus rapides
+        pour ce GPU.
+  \item \textbf{Quantification INT8 (TensorRT).} Les valeurs sont codées sur 8 bits. Pour
+        choisir l'échelle de chaque couche, les 1\,000 images de calibration passent dans le
+        modèle et la plage de valeurs de chaque couche est enregistrée.
+  \item \textbf{Pruning} (sans réentraînement) :
+  \begin{itemize}
+    \item \textbf{non structuré} : les plus petits poids de chaque couche sont mis à zéro ;
+    \item \textbf{structuré} : des filtres entiers sont retirés à l'intérieur de chaque bloc
+          du réseau, ce qui rend les couches plus petites ;
+    \item \textbf{semi-structuré 2:4} : dans chaque groupe de 4 poids, les 2 plus petits sont
+          mis à zéro. C'est un motif que l'A100 sait accélérer.
+  \end{itemize}
+\end{itemize}
+
+%==========================================================================
+\section{Résultats}
+%==========================================================================
+
+\subsection{Précisions et moteur}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+Variante & latence p50 b=1 & débit b=256 & top-1 & gain b=1 \\
+\midrule
+PyTorch FP32 (référence) & 6,11 ms & 1\,600 img/s  & 69,76~\% & \(\times\)1,0 \\
+PyTorch TF32             & 6,54 ms & 2\,898 img/s  & 69,77~\% & \(\times\)0,9 \\
+PyTorch FP16             & 8,08 ms & 4\,682 img/s  & 69,80~\% & \(\times\)0,8 \\
+TensorRT FP16            & 0,66 ms & 8\,626 img/s  & 69,71~\% & \(\times\)9,2 \\
+TensorRT INT8            & 0,57 ms & 12\,248 img/s & 68,77~\% & \(\times\)10,8 \\
+\bottomrule
+\end{tabular}
+\caption{Latence à batch 1, débit à batch 256 et précision.}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\fig{../results/results_a100-pcie-40gb.png}{\linewidth}
+\caption{Latence à batch 1, débit selon le batch, et compromis précision / débit.}
+\end{figure}
+
+Pour toutes les variantes, p99 reste à moins de 2~\% de p50 : les temps de réponse sont
+stables.
+
+\subsection{Pruning (PyTorch FP32)}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+Variante & paramètres & latence p50 b=1 & débit b=256 & top-1 \\
+\midrule
+Référence            & 25,6 M & 6,11 ms & 1\,600 img/s & 69,76~\% \\
+\midrule
+Non structuré 30~\%  & 25,6 M & 6,01 ms & 1\,619 img/s & 67,66~\% \\
+Non structuré 50~\%  & 25,6 M & 6,03 ms & 1\,617 img/s & 52,12~\% \\
+Non structuré 70~\%  & 25,6 M & 6,16 ms & 1\,620 img/s & 0,24~\% \\
+\midrule
+Structuré 10~\%      & 22,4 M & 6,13 ms & 1\,613 img/s & 32,86~\% \\
+Structuré 30~\%      & 17,0 M & 5,93 ms & 1\,875 img/s & 1,00~\% \\
+Structuré 50~\%      & 12,4 M & 5,98 ms & 2\,415 img/s & 0,26~\% \\
+\bottomrule
+\end{tabular}
+\caption{Pruning sans réentraînement.}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\fig{../results/pruning_a100-pcie-40gb.png}{\linewidth}
+\caption{Pruning : précision, latence à batch 1 et débit à batch 256.}
+\end{figure}
+
+\end{document}
