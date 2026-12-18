@@ -3,11 +3,11 @@
 #   python resnet.py bench fp32      (GPU node: PyTorch, precisions fp32 tf32 fp16)
 #   python resnet.py bench fp32 unstructured 30   (30% of the weights set to 0)
 #   python resnet.py bench fp32 structured 30     (30% of the filters removed)
+#   python resnet.py bench fp32 semistructured    (2 of every 4 weights set to 0 = 50%)
 #   python resnet.py trt fp16        (GPU node: TensorRT through ONNX Runtime)
 #   python resnet.py calibrate       (GPU node, once: makes the INT8 calibration table)
 #   python resnet.py trt int8        (GPU node: TensorRT INT8, needs the table above)
-#   python resnet.py trt fp16_semistructured (GPU node: TensorRT FP16 on the semi-structured (2:4) model)
-# The ONNX files are made once with: python engines.py export / export_semistructured
+# The ONNX file is made once with: python engines.py export
 # Every run adds its rows to results/results.csv
 import os, sys, time, tarfile, csv
 import numpy as np
@@ -23,7 +23,6 @@ DATA = f"{BASE}/data/imagenetv2-matched-frequency-format-val"
 WEIGHTS = ResNet50_Weights.IMAGENET1K_V2
 CSV_FILE = "results/results.csv"                       # small, stays in the repo
 ONNX_FILE = f"{BASE}/resnet50.onnx"                    # made by: python engines.py export
-ONNX_SEMI_FILE = f"{BASE}/resnet50_semistructured.onnx"        # made by: python engines.py export_semistructured
 
 
 def load_test_set():
@@ -125,6 +124,14 @@ def bench(precision, prune_kind=None, pct=0):
         after = sum(p.numel() for p in model.parameters())
         print(f"parameters: {before / 1e6:.1f} M -> {after / 1e6:.1f} M")
         engine = f"pytorch-sprune{pct}"
+    elif prune_kind == "semistructured":
+        # Semi-structured pruning (2:4): in every group of 4 input channels,
+        # keep the 2 biggest weights, set the other 2 to 0 (always 50%). No retraining.
+        prune_semistructured(model)
+        engine = "pytorch-semistructured"
+        w = [m.weight for m in model.modules() if isinstance(m, (torch.nn.Conv2d, torch.nn.Linear))]
+        zeros = sum((p == 0).sum().item() for p in w) / sum(p.numel() for p in w)
+        print(f"zero weights: {100 * zeros:.1f}%")
     elif prune_kind == "unstructured":
         # Unstructured pruning: in every conv / linear layer, set the pct %
         # smallest weights (by absolute value) to 0. No retraining.
@@ -186,12 +193,6 @@ def trt(precision):
         trt_options = {"trt_int8_enable": True,         # INT8 inside TensorRT
                        "trt_fp16_enable": True,         # layers not in INT8 use FP16, not FP32
                        "trt_int8_calibration_table_name": "calibration.flatbuffers"}  # from: calibrate
-    elif precision == "fp16_semistructured":
-        # same as fp16, but on the semi-structured (2:4) model, and TensorRT may use the
-        # A100 sparse Tensor Cores (they skip the 2 zeros in each group of 4)
-        trt_options = {"trt_fp16_enable": True,
-                       "trt_sparsity_enable": True}
-        onnx_file, engine, precision = ONNX_SEMI_FILE, "tensorrt-semistructured", "fp16"
     else:
         sys.exit(f"trt {precision}: not supported yet")
     providers = [("TensorrtExecutionProvider", trt_options), "CUDAExecutionProvider"]
